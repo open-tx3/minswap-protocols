@@ -85,7 +85,7 @@ transaction.
 ## Example and verification
 
 `place_exact_in_order` is the protocol's documented operation, and the
-first example below, `invoke-args/place_exact_in_order.json`, is the
+first item below, `invoke-args/place_exact_in_order.json`, is the
 argument shape used on preprod.
 
 - [`invoke-args/place_exact_in_order.json`](https://github.com/open-tx3/minswap-protocols/blob/v0.1.1/minswap-v2/invoke-args/place_exact_in_order.json):

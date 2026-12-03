@@ -7,8 +7,11 @@ dependencies:
   - id: wallet-address
     description: The user's own bech32 base address on the deployment's network, copied from their wallet, with a key payment part and a key stake part. It funds the order, receives the change and receives the MIN.
     required_for: [place_exact_in_order]
+  - id: deployment-values
+    description: The deployment's order validator script hash, maximum batcher fee and order deposit, read from the Deployment section of the protocol's README (https://github.com/open-tx3/minswap-protocols/tree/v0.1.1/minswap-v2) for the deployment the consumer names, or asked of the user when the consumer does not show them.
+    required_for: [place_exact_in_order]
   - id: pool-state
-    description: The current ADA and MIN reserves of the Minswap V2 ADA/MIN pool the deployment binds, and the pool's trading fee for the ADA-to-MIN direction, read from the Minswap app, the Minswap SDK or a chain explorer.
+    description: The current ADA and MIN reserves of the Minswap V2 ADA/MIN pool on the deployment's network, and the pool's trading fee for the ADA-to-MIN direction as an integer numerator over 10,000, read from the Minswap app, the Minswap SDK or a chain explorer for that network.
     required_for: [place_exact_in_order]
   - id: swap-quote
     description: The expected MIN output, in base units, for the chosen ADA amount, computed by the Minswap SDK's DexV2Calculation.calculateAmountOut from the current pool state.
@@ -68,22 +71,45 @@ signed or submitted, and the swap itself happens later, if at all.
 - **MIN amounts are base units**: MIN has 6 decimals, so 1 MIN = 1,000,000
   base units. `minimum_receive` is a base-unit integer: "850 MIN" is
   `850000000`. Round a computed minimum down to a whole base unit, never up.
+- **The pool's trading fee is a numerator over 10,000**: 30 is 0.3% and 100
+  is 1%. A fee shown as a percentage *p* is the numerator *p* × 100. Pass the
+  numerator, never the percentage, to `DexV2Calculation.calculateAmountOut`.
+  For ADA to MIN, use the pool's fee for its first asset, ADA (the pool
+  datum's fee A numerator).
+- **Slippage tolerance is a percentage** the user chooses: 1% reduces the
+  expected output by one hundredth.
 - Repeat both amounts back in both units before preparing, for example
   "10 ADA (10,000,000 lovelace) for at least 892.879821 MIN (892,879,821 base
   units)".
 - **The batcher fee and the deposit** are lovelace amounts the deployment
-  supplies. The order locks `swap_amount` plus both. The deposit always comes
-  back with the fill, and the batcher fee comes back in the part the batcher
-  does not use. The network fee is also lovelace, and you do not choose it.
+  supplies (dependency `deployment-values`). The order locks `swap_amount`
+  plus both. The deposit always comes back with the fill, and the batcher fee
+  comes back in the part the batcher does not use. The network fee is also
+  lovelace; you do not choose it, it is known only once the transaction is
+  prepared, and it can include a fixed fee the preparing service adds.
 - **Key hashes are hex**: `trader_pkh` and `trader_stake_key` are 28 bytes
   each, 56 hex digits.
 
 ## Argument preparation
 
-The deployment supplies the order validator's script hash
+The deployment binds the order validator's script hash
 (`order_script_hash`), the ADA/MIN pool's identity (`lp_policy_id` and
 `pool_lp_asset_name`), the maximum batcher fee (`max_batcher_fee`) and the
-order deposit (`order_deposit`). Do not ask the user for them.
+order deposit (`order_deposit`), and the transaction fills them in. You still
+need the values of `order_script_hash`, `max_batcher_fee` and
+`order_deposit` (dependency `deployment-values`): the first to build
+`OrderScript`, the other two to check funding and to tell the user what the
+order locks. When the consumer shows them, use them. Otherwise obtain them,
+in this order:
+
+1. Read them from the Deployment section of the protocol's README, which
+   ships with the protocol and is also at
+   https://github.com/open-tx3/minswap-protocols/tree/v0.1.1/minswap-v2.
+   Use the section for the deployment the consumer names, and no other.
+2. When you cannot read the README, or it has no section for that
+   deployment, ask the user for the order validator's script hash, the
+   maximum batcher fee and the order deposit.
+3. When neither works, say you cannot build the order address and stop.
 
 ### `place_exact_in_order`
 
@@ -98,9 +124,9 @@ order deposit (`order_deposit`). Do not ask the user for them.
   `trader_stake_key`; the Minswap SDK builds the same address for the same
   user. The transaction does not derive or check it. A wrong payment part
   sends the ADA to another address, possibly beyond recovery; a wrong stake
-  part gives the staking rewards on the locked ADA to someone else. When you
-  cannot see `order_script_hash`, say you cannot build the order address and
-  stop.
+  part gives the staking rewards on the locked ADA to someone else. Obtain
+  `order_script_hash` as described above; when you cannot, say you cannot
+  build the order address and stop.
 
 #### Key hashes
 
@@ -114,16 +140,27 @@ Derive both from the `Trader` address; do not ask the user for them.
 #### Amounts
 
 - `swap_amount`: the ADA the user offers, in lovelace, excluding the batcher
-  fee and the deposit. Ask the user; never pick it. The wallet must hold
-  `swap_amount`, plus `max_batcher_fee`, plus `order_deposit`, plus the
-  network fee; when it cannot, say so before preparing.
+  fee and the deposit. Ask the user; never pick it. Tell them before
+  preparing that the order locks `swap_amount` plus `max_batcher_fee` plus
+  `order_deposit`, stating that total in ADA. The order is funded from a
+  single UTxO at the `Trader` address: one UTxO must hold at least that
+  total plus the network fee. A wallet whose total suffices can still fail
+  when its ADA is split across several UTxOs.
 - `minimum_receive`: the least MIN the user accepts, in base units. Get the
   expected output for `swap_amount` (dependency `swap-quote`) from the
   current pool state (dependency `pool-state`), ask the user for their
   slippage tolerance as a percentage, and take the expected output reduced by
-  that percentage, rounded down. Never pick the tolerance yourself. A
-  minimum above what the pool can pay leaves the order open, unfilled; a
-  minimum far below it lets the order fill at a poor price.
+  that percentage, rounded down. Never pick the tolerance yourself. Repeat
+  the expected output, the tolerance and the minimum together, in both
+  units. When the tolerance is above 5%, ask the user to confirm it once
+  more: "50" may mean 0.5%. A minimum above what the pool can pay leaves the
+  order open, unfilled; a minimum far below it lets the order fill at a poor
+  price.
+
+When preparing reports insufficient funds although the wallet's total would
+cover the order, say: "Your wallet holds enough ADA in total, but this order
+must be paid from a single UTxO holding all of it. Send the ADA to your own
+address in one payment first, then ask me to prepare the order again."
 
 ## External dependencies
 
@@ -131,32 +168,47 @@ Derive both from the `Trader` address; do not ask the user for them.
   base address from the wallet's receive screen. When they cannot give it,
   say: "I can't see your wallet, so I need your address on this network to
   prepare the order. You can copy it from your wallet's receive screen."
-- `pool-state`: read the ADA/MIN pool's current reserves and its ADA-to-MIN
-  trading fee from the Minswap app, the Minswap SDK or a chain explorer. When
-  they cannot be read, say: "I can't read the pool's current reserves, so I
-  can't work out a minimum MIN amount that protects you. Tell me the least
-  MIN you accept for this ADA, or let's stop here."
+- `deployment-values`: read them from the Deployment section of the
+  protocol's README, or from the user, as Argument preparation describes.
+  When neither gives them, say: "I can't find this deployment's order
+  validator script hash, so I can't build your order address. Without it the
+  ADA could go to an address you cannot recover it from."
+- `pool-state`: read the current reserves and the ADA-to-MIN trading fee of
+  the Minswap V2 ADA/MIN pool on the deployment's network, from the Minswap
+  app, the Minswap SDK or a chain explorer for that network, never from
+  another network's pool. Convert the fee to a numerator over 10,000 as
+  Units describes. When they cannot be read, say: "I can't read the pool's
+  current reserves, so I can't work out a minimum MIN amount that protects
+  you. Tell me the least MIN you accept for this ADA, or let's stop here."
 - `swap-quote`: compute it with the Minswap SDK's
-  `DexV2Calculation.calculateAmountOut`, with the ADA reserve as the input
-  reserve, the MIN reserve as the output reserve, `swap_amount` as the input
-  and the pool's ADA-to-MIN fee. When it cannot be computed, say: "I can't
-  compute the expected MIN for this amount, so I won't guess a minimum. Tell
-  me the least MIN you accept, or let's stop here." Use a minimum the user
-  states only after repeating it back in both units.
+  `DexV2Calculation.calculateAmountOut`, with the ADA reserve as
+  `reserveIn`, the MIN reserve as `reserveOut`, `swap_amount` as `amountIn`
+  and the fee numerator as `tradingFeeNumerator`. When it cannot be
+  computed, say: "I can't compute the expected MIN for this amount, so I
+  won't guess a minimum. Tell me the least MIN you accept, or let's stop
+  here." Use a minimum the user states only after repeating it back in both
+  units.
 
 ## After preparation
 
 The result is an unsigned transaction and a summary decoded from its bytes.
-Tell the user what the summary shows:
+Tell the user what the summary proves:
 
 - an output to the user's order address holding exactly `swap_amount` plus
   `max_batcher_fee` plus `order_deposit` lovelace and no other asset;
-- the order datum: the user's payment key hash as canceller, the user's
-  address as success and refund receiver, the ADA/MIN pool, an exact-in step
-  from ADA to MIN of `swap_amount` with `minimum_receive`, not killable, the
-  maximum batcher fee, and no expiry;
 - an output returning the change to the user;
 - the network fee. No script runs in this transaction.
+
+The order datum is written from the arguments you passed. Unless the
+summary shows it decoded, it proves nothing about the datum. List the datum
+values as the arguments you passed, never as proven: the user's payment key
+hash as canceller, the user's address as success and refund receiver, the
+ADA/MIN pool, an exact-in step from ADA to MIN of `swap_amount` with
+`minimum_receive`, not killable, the maximum batcher fee, and no expiry.
+
+Compare the stake part of the order address in the summary with
+`trader_stake_key` and tell the user whether they match; wallets show the
+address, not its stake key hash.
 
 The summary proves what these bytes would do if signed and submitted now. It
 does not prove that the order will fill: the batcher fills it only when the
@@ -165,17 +217,18 @@ before then. An order that does not fill stays open, holding the ADA, until
 the user cancels it.
 
 Tell the user to check in their wallet, before signing, that it is on the
-deployment's network, that the order output goes to an address carrying
-their own stake key, that the ADA locked and the minimum MIN match what they
-asked for, and that the fee is acceptable.
+deployment's network, that the ADA locked matches what they asked for, and
+that the fee is acceptable. Ask them to check the minimum MIN there only
+when their wallet shows the order datum.
 
 Say plainly that nothing was signed or submitted: no ADA moves and no order
 exists until the user signs and submits in their wallet.
 
 ## Do not
 
-- Do not invent a value: no address, key hash, amount, reserve, quote or
-  slippage tolerance. Ask the user or read it from the sources above.
+- Do not invent a value: no address, key hash, script hash, amount, reserve,
+  fee, quote or slippage tolerance. Ask the user or read it from the sources
+  above.
 - Do not say the order is placed, the swap is complete, or that anything is
   signed or submitted; you prepared an unsigned transaction.
 - Do not promise that the order will fill, or at what price.
