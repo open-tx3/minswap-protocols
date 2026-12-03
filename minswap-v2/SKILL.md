@@ -90,8 +90,15 @@ signed or submitted, and the swap itself happens later, if at all.
   transaction it is typically well under 1 ADA.
 - **The funding margin is 2 ADA**: the order is paid from one UTxO, which
   must hold the order's total plus 2 ADA. That covers the network fee and
-  leaves about 1 ADA of change, the least the ledger accepts in an output.
-  A UTxO that also holds tokens needs more, because the change carries them.
+  leaves roughly 1.5 ADA of change, above the ledger's minimum of about
+  1 ADA for an output holding only ADA. A UTxO that also holds tokens needs
+  more, because the change carries them and the minimum grows with them.
+- **The margin is needed but not enough on its own**: the preparing service
+  pays the order from the UTxO at the `Trader` address whose ADA is closest
+  above the order's total plus the network fee, and the change gets the
+  rest. A smaller UTxO that just covers the total wins over a larger one, so
+  the change can fall below the ledger's minimum. After preparation checks
+  the change for this.
 - **Key hashes are hex**: `trader_pkh` and `trader_stake_key` are 28 bytes
   each, 56 hex digits.
 
@@ -120,8 +127,11 @@ obtain them, in this order:
 3. Without the script hash, say you cannot build the order address and
    stop. Without the batcher fee or the deposit you can still prepare the
    order: tell the user the order locks `swap_amount` plus a batcher fee and
-   a deposit you could not read, and give them the total from the summary
-   after preparing.
+   a deposit you could not read. After preparing, take the order output's
+   lovelace in the summary as the total, give the user that total plus the
+   2 ADA margin as the funding amount, and ask them to confirm the total
+   before signing. When preparing reports insufficient funds in this case,
+   say you cannot tell how much ADA the order needs, and stop.
 
 Repeat the script hash back to the user in full, with the link it came from,
 and warn that a wrong hash sends the ADA where it may never be recovered.
@@ -134,8 +144,9 @@ and warn that a wrong hash sends the ADA where it may never be recovered.
   funds the order, signs, receives the change, and is the order's canceller,
   success receiver and refund receiver.
 - `OrderScript`: the user's order address. Build it as a base address on the
-  deployment's network whose payment part is the script hash
-  `order_script_hash` and whose stake part is the key hash
+  deployment's network whose payment part is a script credential with the
+  script hash `order_script_hash`, never a key hash with the same bytes,
+  and whose stake part is the key hash
   `trader_stake_key`; the Minswap SDK builds the same address for the same
   user. The transaction does not derive or check it. A wrong payment part
   sends the ADA to another address, possibly beyond recovery; a wrong stake
@@ -173,13 +184,14 @@ Derive both from the `Trader` address; do not ask the user for them.
   order open, unfilled; a minimum far below it lets the order fill at a poor
   price.
 
-When preparing reports insufficient funds, you cannot see why: ask the user
-how much ADA their wallet can spend. The consolidating payment below can draw
-on every address of the wallet. When that balance covers the funding amount
-(the total plus the 2 ADA margin) with a little to spare for that payment's
-own fee, say: "This order must be paid from a single UTxO at the address you
-gave me. Send <funding amount> ADA in one payment to the exact address you
-gave me, <Trader address>, then ask me to prepare the order again."
+When preparing reports insufficient funds, the result does not show how much
+the address holds: ask the user how much ADA their wallet can spend. The
+consolidating payment below can draw on every address of the wallet. When
+that balance covers the funding amount (the total plus the 2 ADA margin)
+with a little to spare for that payment's own fee, say: "This order must be
+paid from a single UTxO at the address you gave me. Send <funding amount>
+ADA in one payment, on this network, to the exact address you gave me,
+<Trader address>, then ask me to prepare the order again."
 Otherwise say: "Your wallet does not hold enough ADA for this order. It needs
 <funding amount> ADA in a single payment to the address you gave me."
 
@@ -223,10 +235,28 @@ Tell the user what the summary proves:
 - an output returning the change to the user;
 - the network fee. No script runs in this transaction.
 
-When the order output's lovelace differs from the total you told the user,
-the deployment's batcher fee and deposit differ from the values you
-obtained. Tell the user that the summary's amount is what the order locks,
-and ask them to confirm it before signing.
+When you told the user a total and the order output's lovelace differs
+from it, the deployment's batcher fee and deposit differ from the values you
+obtained. Tell the user that the summary's amount is what the order locks.
+The script hash came from the same source as those values, so it may not be
+this deployment's either: tell the user not to sign, obtain all three
+values again from the consumer or the README at the tagged link for the
+deployment the consumer names, and prepare again. When they still differ,
+stop.
+
+Check the change output: it must hold at least about 1 ADA when it holds
+only ADA, and more when it also carries tokens; treat less than 2 ADA as
+too little then. Below that the network rejects the transaction, so tell
+the user not to sign, and give the shortfall (the minimum less the change)
+in ADA. The preparing service would pick the same UTxO again, and a new
+payment of the funding amount does not help, because that larger UTxO is
+farther from the order's total. Offer instead to lower `swap_amount` by the
+shortfall rounded up to a whole ADA: the UTxO picked before still covers
+the lower total and now leaves that much more change. Ask the user to
+confirm the new amount, get a new quote and minimum for it with the same
+tolerance, repeat them back, and prepare again. A smaller UTxO may now
+cover the lower total and be picked instead, so check the change again
+after every preparation. When the user does not want a lower amount, stop.
 
 The order datum is written from the arguments you passed and from values
 the deployment supplies. Unless the summary shows it decoded, it proves
@@ -240,8 +270,9 @@ deployment, not passed by you.
 Check the order address in the summary, and tell the user the result of
 each check; wallets show the address, not its parts:
 
-- its payment part must equal the order validator's script hash you
-  repeated to the user;
+- its payment part must be a script credential, not a key hash, equal to
+  the order validator's script hash you repeated to the user, with its
+  source;
 - its stake part must equal the stake part decoded from the `Trader`
   address the user gave, not merely the `trader_stake_key` you passed.
 
@@ -271,8 +302,8 @@ exists until the user signs and submits in their wallet.
 - Do not promise that the order will fill, or at what price.
 - Do not choose a network silently. When the network is unclear, ask.
 - Do not build `OrderScript` with any stake part other than the user's own
-  `trader_stake_key`, or with any payment part other than
-  `order_script_hash`.
+  `trader_stake_key`, or with any payment part other than a script
+  credential with the script hash `order_script_hash`.
 - Do not accept a script hash the user types or recalls. Take it only from
   the consumer, the README or a Deployment section pasted verbatim from the
   tagged link.
