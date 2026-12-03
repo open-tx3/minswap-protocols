@@ -1,0 +1,190 @@
+---
+name: minswap-v2
+description: Prepares an unsigned Minswap V2 order that offers an exact amount of ADA for at least a minimum amount of MIN in the ADA/MIN pool with open-tx3/minswap-v2; use when the user wants to swap ADA for MIN on Minswap.
+license: Apache-2.0
+revision: 1
+dependencies:
+  - id: wallet-address
+    description: The user's own bech32 base address on the deployment's network, copied from their wallet, with a key payment part and a key stake part. It funds the order, receives the change and receives the MIN.
+    required_for: [place_exact_in_order]
+  - id: pool-state
+    description: The current ADA and MIN reserves of the Minswap V2 ADA/MIN pool the deployment binds, and the pool's trading fee for the ADA-to-MIN direction, read from the Minswap app, the Minswap SDK or a chain explorer.
+    required_for: [place_exact_in_order]
+  - id: swap-quote
+    description: The expected MIN output, in base units, for the chosen ADA amount, computed by the Minswap SDK's DexV2Calculation.calculateAmountOut from the current pool state.
+    required_for: [place_exact_in_order]
+---
+# Swap ADA for MIN with a Minswap V2 order
+
+## Purpose
+
+Minswap V2 is a batched decentralized exchange on Cardano. A trader does not
+swap against the pool directly: they place an order, a UTxO at the Minswap
+order validator that locks the offered ADA with an order datum, and a Minswap
+batcher later spends the order together with the pool in a separate
+transaction. The batcher pays at least the order's minimum MIN, plus the
+unused batcher fee and the deposit, back to the trader. When the pool cannot
+meet the minimum, the order stays open until the trader cancels it.
+
+Transactions:
+
+- `place_exact_in_order`: lock exactly `swap_amount` lovelace, plus the
+  batcher fee and the deposit, in an order that accepts at least
+  `minimum_receive` MIN from the ADA/MIN pool.
+
+You prepare an unsigned transaction that only creates the order. Nothing is
+signed or submitted, and the swap itself happens later, if at all.
+
+## Before you start
+
+1. Read this skill to the end before preparing `place_exact_in_order`.
+2. Use `place_exact_in_order` only when the user wants to pay a fixed amount
+   of ADA and receive MIN through the Minswap V2 ADA/MIN pool. Stop and say
+   this protocol cannot do it when the user wants to:
+   - sell MIN for ADA, or trade any other pair;
+   - receive an exact amount of MIN for a variable amount of ADA;
+   - add or remove liquidity, or route through several pools;
+   - cancel or change an order already placed (they do that in the Minswap
+     app or their wallet, not with this protocol);
+   - set an expiry on the order, or let it be killed when it cannot fill.
+3. The consumer states which network the deployment is on. Check every
+   address the user gives against that network. When an address belongs to
+   another network, stop and say so; never switch networks on your own.
+   Testnet addresses look alike across testnets, so ask the user to confirm
+   the testnet when the address format cannot tell.
+4. The user's address must be a base address with a key payment part and a
+   key stake part. Stop and say this protocol cannot place the order when the
+   user gives a stake (reward) address, an enterprise address without a stake
+   part, a pointer address or a script address.
+5. Explain once that the order is not the swap: the ADA leaves the wallet
+   when the order is placed, and MIN arrives only when a batcher fills it.
+
+## Units
+
+- **ADA amounts are lovelace**: 1 ADA = 1,000,000 lovelace. `swap_amount` is
+  a lovelace integer. Convert what the user says: "10 ADA" is `10000000`,
+  "2.5 ADA" is `2500000`. An ADA amount has at most six decimal places; when
+  the user gives more, ask which amount they mean.
+- **MIN amounts are base units**: MIN has 6 decimals, so 1 MIN = 1,000,000
+  base units. `minimum_receive` is a base-unit integer: "850 MIN" is
+  `850000000`. Round a computed minimum down to a whole base unit, never up.
+- Repeat both amounts back in both units before preparing, for example
+  "10 ADA (10,000,000 lovelace) for at least 892.879821 MIN (892,879,821 base
+  units)".
+- **The batcher fee and the deposit** are lovelace amounts the deployment
+  supplies. The order locks `swap_amount` plus both. The deposit always comes
+  back with the fill, and the batcher fee comes back in the part the batcher
+  does not use. The network fee is also lovelace, and you do not choose it.
+- **Key hashes are hex**: `trader_pkh` and `trader_stake_key` are 28 bytes
+  each, 56 hex digits.
+
+## Argument preparation
+
+The deployment supplies the order validator's script hash
+(`order_script_hash`), the ADA/MIN pool's identity (`lp_policy_id` and
+`pool_lp_asset_name`), the maximum batcher fee (`max_batcher_fee`) and the
+order deposit (`order_deposit`). Do not ask the user for them.
+
+### `place_exact_in_order`
+
+#### Parties
+
+- `Trader`: the user's own base address (dependency `wallet-address`). It
+  funds the order, signs, receives the change, and is the order's canceller,
+  success receiver and refund receiver.
+- `OrderScript`: the user's order address. Build it as a base address on the
+  deployment's network whose payment part is the script hash
+  `order_script_hash` and whose stake part is the key hash
+  `trader_stake_key`; the Minswap SDK builds the same address for the same
+  user. The transaction does not derive or check it. A wrong payment part
+  sends the ADA to another address, possibly beyond recovery; a wrong stake
+  part gives the staking rewards on the locked ADA to someone else. When you
+  cannot see `order_script_hash`, say you cannot build the order address and
+  stop.
+
+#### Key hashes
+
+Derive both from the `Trader` address; do not ask the user for them.
+
+- `trader_pkh`: the payment part of the `Trader` address, the user's payment
+  key hash.
+- `trader_stake_key`: the stake part of the `Trader` address, the user's
+  stake key hash. It is the same hash as the stake part of `OrderScript`.
+
+#### Amounts
+
+- `swap_amount`: the ADA the user offers, in lovelace, excluding the batcher
+  fee and the deposit. Ask the user; never pick it. The wallet must hold
+  `swap_amount`, plus `max_batcher_fee`, plus `order_deposit`, plus the
+  network fee; when it cannot, say so before preparing.
+- `minimum_receive`: the least MIN the user accepts, in base units. Get the
+  expected output for `swap_amount` (dependency `swap-quote`) from the
+  current pool state (dependency `pool-state`), ask the user for their
+  slippage tolerance as a percentage, and take the expected output reduced by
+  that percentage, rounded down. Never pick the tolerance yourself. A
+  minimum above what the pool can pay leaves the order open, unfilled; a
+  minimum far below it lets the order fill at a poor price.
+
+## External dependencies
+
+- `wallet-address`: you cannot see the user's wallet. The user copies their
+  base address from the wallet's receive screen. When they cannot give it,
+  say: "I can't see your wallet, so I need your address on this network to
+  prepare the order. You can copy it from your wallet's receive screen."
+- `pool-state`: read the ADA/MIN pool's current reserves and its ADA-to-MIN
+  trading fee from the Minswap app, the Minswap SDK or a chain explorer. When
+  they cannot be read, say: "I can't read the pool's current reserves, so I
+  can't work out a minimum MIN amount that protects you. Tell me the least
+  MIN you accept for this ADA, or let's stop here."
+- `swap-quote`: compute it with the Minswap SDK's
+  `DexV2Calculation.calculateAmountOut`, with the ADA reserve as the input
+  reserve, the MIN reserve as the output reserve, `swap_amount` as the input
+  and the pool's ADA-to-MIN fee. When it cannot be computed, say: "I can't
+  compute the expected MIN for this amount, so I won't guess a minimum. Tell
+  me the least MIN you accept, or let's stop here." Use a minimum the user
+  states only after repeating it back in both units.
+
+## After preparation
+
+The result is an unsigned transaction and a summary decoded from its bytes.
+Tell the user what the summary shows:
+
+- an output to the user's order address holding exactly `swap_amount` plus
+  `max_batcher_fee` plus `order_deposit` lovelace and no other asset;
+- the order datum: the user's payment key hash as canceller, the user's
+  address as success and refund receiver, the ADA/MIN pool, an exact-in step
+  from ADA to MIN of `swap_amount` with `minimum_receive`, not killable, the
+  maximum batcher fee, and no expiry;
+- an output returning the change to the user;
+- the network fee. No script runs in this transaction.
+
+The summary proves what these bytes would do if signed and submitted now. It
+does not prove that the order will fill: the batcher fills it only when the
+pool can pay at least `minimum_receive` MIN, and the pool price can move
+before then. An order that does not fill stays open, holding the ADA, until
+the user cancels it.
+
+Tell the user to check in their wallet, before signing, that it is on the
+deployment's network, that the order output goes to an address carrying
+their own stake key, that the ADA locked and the minimum MIN match what they
+asked for, and that the fee is acceptable.
+
+Say plainly that nothing was signed or submitted: no ADA moves and no order
+exists until the user signs and submits in their wallet.
+
+## Do not
+
+- Do not invent a value: no address, key hash, amount, reserve, quote or
+  slippage tolerance. Ask the user or read it from the sources above.
+- Do not say the order is placed, the swap is complete, or that anything is
+  signed or submitted; you prepared an unsigned transaction.
+- Do not promise that the order will fill, or at what price.
+- Do not choose a network silently. When the network is unclear, ask.
+- Do not build `OrderScript` with any stake part other than the user's own
+  `trader_stake_key`, or with any payment part other than
+  `order_script_hash`.
+- Do not round `minimum_receive` up, or raise it above the expected output.
+- Do not use this protocol to sell MIN, to trade another pair, or to cancel
+  an order.
+- Do not ask for a seed phrase, mnemonic or private key, and refuse one if
+  offered.
