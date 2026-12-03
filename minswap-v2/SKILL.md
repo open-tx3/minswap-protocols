@@ -8,7 +8,7 @@ dependencies:
     description: The user's own bech32 base address on the deployment's network, copied from their wallet, with a key payment part and a key stake part. It funds the order, receives the change and receives the MIN.
     required_for: [place_exact_in_order]
   - id: deployment-values
-    description: The deployment's order validator script hash, maximum batcher fee and order deposit, read from the Deployment section of the protocol's README (https://github.com/open-tx3/minswap-protocols/tree/v0.1.1/minswap-v2) for the deployment the consumer names, or asked of the user when the consumer does not show them.
+    description: The deployment's order validator script hash, maximum batcher fee and order deposit. Use the consumer's values when it shows them; otherwise read them from the Deployment section of the protocol's README (https://github.com/open-tx3/minswap-protocols/tree/v0.1.1/minswap-v2) for the deployment the consumer names, or, when you cannot read it, ask the user to paste that section verbatim. Never accept a script hash the user types or recalls.
     required_for: [place_exact_in_order]
   - id: pool-state
     description: The current ADA and MIN reserves of the Minswap V2 ADA/MIN pool on the deployment's network, and the pool's trading fee for the ADA-to-MIN direction as an integer numerator over 10,000, read from the Minswap app, the Minswap SDK or a chain explorer for that network.
@@ -85,31 +85,46 @@ signed or submitted, and the swap itself happens later, if at all.
   supplies (dependency `deployment-values`). The order locks `swap_amount`
   plus both. The deposit always comes back with the fill, and the batcher fee
   comes back in the part the batcher does not use. The network fee is also
-  lovelace; you do not choose it, it is known only once the transaction is
-  prepared, and it can include a fixed fee the preparing service adds.
+  lovelace; you do not choose it, and it is known only once the transaction
+  is prepared. Quote the fee the summary shows, not an estimate; for this
+  transaction it is typically well under 1 ADA.
+- **The funding margin is 2 ADA**: the order is paid from one UTxO, which
+  must hold the order's total plus 2 ADA. That covers the network fee and
+  leaves about 1 ADA of change, the least the ledger accepts in an output.
+  A UTxO that also holds tokens needs more, because the change carries them.
 - **Key hashes are hex**: `trader_pkh` and `trader_stake_key` are 28 bytes
   each, 56 hex digits.
 
 ## Argument preparation
 
-The deployment binds the order validator's script hash
-(`order_script_hash`), the ADA/MIN pool's identity (`lp_policy_id` and
+The deployment binds the ADA/MIN pool's identity (`lp_policy_id` and
 `pool_lp_asset_name`), the maximum batcher fee (`max_batcher_fee`) and the
-order deposit (`order_deposit`), and the transaction fills them in. You still
-need the values of `order_script_hash`, `max_batcher_fee` and
-`order_deposit` (dependency `deployment-values`): the first to build
-`OrderScript`, the other two to check funding and to tell the user what the
-order locks. When the consumer shows them, use them. Otherwise obtain them,
-in this order:
+order deposit (`order_deposit`), and the transaction fills them in; you do
+not pass them. It also binds the order validator's script hash
+(`order_script_hash`), but the transaction does not use it: it is only the
+value you build `OrderScript` from. So you need the value of
+`order_script_hash`, and also of `max_batcher_fee` and `order_deposit` to
+check funding and to tell the user what the order locks (dependency
+`deployment-values`). When the consumer shows them, use them. Otherwise
+obtain them, in this order:
 
 1. Read them from the Deployment section of the protocol's README, which
    ships with the protocol and is also at
    https://github.com/open-tx3/minswap-protocols/tree/v0.1.1/minswap-v2.
    Use the section for the deployment the consumer names, and no other.
-2. When you cannot read the README, or it has no section for that
-   deployment, ask the user for the order validator's script hash, the
-   maximum batcher fee and the order deposit.
-3. When neither works, say you cannot build the order address and stop.
+2. When you cannot read the README yourself, ask the user to open that link
+   and paste its Deployment section for the deployment the consumer names,
+   verbatim. Take the three values only from that pasted section: not from
+   another site, from memory, or from another deployment's section. Never
+   accept a bare script hash the user types or recalls.
+3. Without the script hash, say you cannot build the order address and
+   stop. Without the batcher fee or the deposit you can still prepare the
+   order: tell the user the order locks `swap_amount` plus a batcher fee and
+   a deposit you could not read, and give them the total from the summary
+   after preparing.
+
+Repeat the script hash back to the user in full, with the link it came from,
+and warn that a wrong hash sends the ADA where it may never be recovered.
 
 ### `place_exact_in_order`
 
@@ -143,9 +158,10 @@ Derive both from the `Trader` address; do not ask the user for them.
   fee and the deposit. Ask the user; never pick it. Tell them before
   preparing that the order locks `swap_amount` plus `max_batcher_fee` plus
   `order_deposit`, stating that total in ADA. The order is funded from a
-  single UTxO at the `Trader` address: one UTxO must hold at least that
-  total plus the network fee. A wallet whose total suffices can still fail
-  when its ADA is split across several UTxOs.
+  single UTxO at the `Trader` address: one UTxO there must hold at least
+  that total plus the 2 ADA funding margin (Units). Tell the user that
+  amount in ADA. A wallet whose balance suffices can still fail when its
+  ADA is split across several UTxOs or addresses.
 - `minimum_receive`: the least MIN the user accepts, in base units. Get the
   expected output for `swap_amount` (dependency `swap-quote`) from the
   current pool state (dependency `pool-state`), ask the user for their
@@ -157,10 +173,15 @@ Derive both from the `Trader` address; do not ask the user for them.
   order open, unfilled; a minimum far below it lets the order fill at a poor
   price.
 
-When preparing reports insufficient funds although the wallet's total would
-cover the order, say: "Your wallet holds enough ADA in total, but this order
-must be paid from a single UTxO holding all of it. Send the ADA to your own
-address in one payment first, then ask me to prepare the order again."
+When preparing reports insufficient funds, you cannot see why: ask the user
+how much ADA their wallet can spend. The consolidating payment below can draw
+on every address of the wallet. When that balance covers the funding amount
+(the total plus the 2 ADA margin) with a little to spare for that payment's
+own fee, say: "This order must be paid from a single UTxO at the address you
+gave me. Send <funding amount> ADA in one payment to the exact address you
+gave me, <Trader address>, then ask me to prepare the order again."
+Otherwise say: "Your wallet does not hold enough ADA for this order. It needs
+<funding amount> ADA in a single payment to the address you gave me."
 
 ## External dependencies
 
@@ -168,11 +189,14 @@ address in one payment first, then ask me to prepare the order again."
   base address from the wallet's receive screen. When they cannot give it,
   say: "I can't see your wallet, so I need your address on this network to
   prepare the order. You can copy it from your wallet's receive screen."
-- `deployment-values`: read them from the Deployment section of the
-  protocol's README, or from the user, as Argument preparation describes.
-  When neither gives them, say: "I can't find this deployment's order
-  validator script hash, so I can't build your order address. Without it the
-  ADA could go to an address you cannot recover it from."
+- `deployment-values`: use the consumer's values when it shows them;
+  otherwise read them from the Deployment section of the protocol's README
+  for the deployment the consumer names; otherwise ask the user to paste that
+  section verbatim from the tagged link, as Argument preparation describes.
+  Never take a bare script hash from the user. When none of these gives the
+  script hash, say: "I can't find this deployment's order validator script
+  hash, so I can't build your order address. Without it the ADA could go to
+  an address you cannot recover it from."
 - `pool-state`: read the current reserves and the ADA-to-MIN trading fee of
   the Minswap V2 ADA/MIN pool on the deployment's network, from the Minswap
   app, the Minswap SDK or a chain explorer for that network, never from
@@ -199,16 +223,29 @@ Tell the user what the summary proves:
 - an output returning the change to the user;
 - the network fee. No script runs in this transaction.
 
-The order datum is written from the arguments you passed. Unless the
-summary shows it decoded, it proves nothing about the datum. List the datum
-values as the arguments you passed, never as proven: the user's payment key
-hash as canceller, the user's address as success and refund receiver, the
-ADA/MIN pool, an exact-in step from ADA to MIN of `swap_amount` with
-`minimum_receive`, not killable, the maximum batcher fee, and no expiry.
+When the order output's lovelace differs from the total you told the user,
+the deployment's batcher fee and deposit differ from the values you
+obtained. Tell the user that the summary's amount is what the order locks,
+and ask them to confirm it before signing.
 
-Compare the stake part of the order address in the summary with
-`trader_stake_key` and tell the user whether they match; wallets show the
-address, not its stake key hash.
+The order datum is written from the arguments you passed and from values
+the deployment supplies. Unless the summary shows it decoded, it proves
+nothing about the datum. List the datum values you passed as your
+arguments, never as proven: the user's payment key hash as canceller, the
+user's address as success and refund receiver, and an exact-in step from
+ADA to MIN of `swap_amount` with `minimum_receive`, not killable, with no
+expiry. The ADA/MIN pool and the maximum batcher fee are supplied by the
+deployment, not passed by you.
+
+Check the order address in the summary, and tell the user the result of
+each check; wallets show the address, not its parts:
+
+- its payment part must equal the order validator's script hash you
+  repeated to the user;
+- its stake part must equal the stake part decoded from the `Trader`
+  address the user gave, not merely the `trader_stake_key` you passed.
+
+When either differs, say so and tell the user not to sign.
 
 The summary proves what these bytes would do if signed and submitted now. It
 does not prove that the order will fill: the batcher fills it only when the
@@ -236,6 +273,9 @@ exists until the user signs and submits in their wallet.
 - Do not build `OrderScript` with any stake part other than the user's own
   `trader_stake_key`, or with any payment part other than
   `order_script_hash`.
+- Do not accept a script hash the user types or recalls. Take it only from
+  the consumer, the README or a Deployment section pasted verbatim from the
+  tagged link.
 - Do not round `minimum_receive` up, or raise it above the expected output.
 - Do not use this protocol to sell MIN, to trade another pair, or to cancel
   an order.
