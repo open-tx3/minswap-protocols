@@ -91,14 +91,17 @@ signed or submitted, and the swap itself happens later, if at all.
 - **The funding margin is 2 ADA**: the order is paid from one UTxO, which
   must hold the order's total plus 2 ADA. That covers the network fee and
   leaves roughly 1.5 ADA of change, above the ledger's minimum of about
-  1 ADA for an output holding only ADA. A UTxO that also holds tokens needs
-  more, because the change carries them and the minimum grows with them.
+  1 ADA for an output holding only ADA. Change that also carries tokens
+  needs about 0.35 ADA more for each distinct token (each policy and asset
+  name) it carries, so a UTxO holding tokens needs a larger margin.
 - **The margin is needed but not enough on its own**: the preparing service
-  pays the order from the UTxO at the `Trader` address whose ADA is closest
-  above the order's total plus the network fee, and the change gets the
-  rest. A smaller UTxO that just covers the total wins over a larger one, so
-  the change can fall below the ledger's minimum. After preparation checks
-  the change for this.
+  pays the order from one UTxO at the `Trader` address that covers the
+  order's total plus the network fee, and the change gets the rest. It
+  prefers the UTxO whose ADA is closest to that total, and ranks a UTxO
+  carrying tokens behind one holding only ADA near the total. A smaller
+  UTxO that just covers the total wins over a larger one, and a UTxO
+  carrying tokens may be picked, so the change can fall below the ledger's
+  minimum. After preparation checks the change for this.
 - **Key hashes are hex**: `trader_pkh` and `trader_stake_key` are 28 bytes
   each, 56 hex digits.
 
@@ -244,19 +247,33 @@ values again from the consumer or the README at the tagged link for the
 deployment the consumer names, and prepare again. When they still differ,
 stop.
 
-Check the change output: it must hold at least about 1 ADA when it holds
-only ADA, and more when it also carries tokens; treat less than 2 ADA as
-too little then. Below that the network rejects the transaction, so tell
-the user not to sign, and give the shortfall (the minimum less the change)
-in ADA. The preparing service would pick the same UTxO again, and a new
-payment of the funding amount does not help, because that larger UTxO is
-farther from the order's total. Offer instead to lower `swap_amount` by the
-shortfall rounded up to a whole ADA: the UTxO picked before still covers
-the lower total and now leaves that much more change. Ask the user to
-confirm the new amount, get a new quote and minimum for it with the same
-tolerance, repeat them back, and prepare again. A smaller UTxO may now
-cover the lower total and be picked instead, so check the change again
-after every preparation. When the user does not want a lower amount, stop.
+Check the change output against its minimum: about 1 ADA, plus about
+0.35 ADA for each distinct token (each policy and asset name) it carries.
+For example, change carrying three tokens needs about 2.05 ADA. Below its
+minimum the network rejects the transaction, so tell the user not to sign,
+and give the shortfall (that minimum less the change) in ADA. Then offer
+what helps:
+
+- **Change holding only ADA.** The preparing service would pick the same
+  UTxO again, and a new payment of the funding amount does not help,
+  because that larger UTxO is farther from the order's total. Offer to
+  lower `swap_amount` by the shortfall rounded up to a whole ADA: the UTxO
+  picked before still covers the lower total and now leaves that much more
+  change.
+- **Change carrying tokens.** Offer both remedies and let the user choose.
+  One is a single payment holding only ADA, of the funding amount (the
+  total plus the 2 ADA margin), on this network, to the exact `Trader`
+  address, after which you prepare again: the service ranks that UTxO
+  ahead of one carrying tokens, and its change holds only ADA. The other is
+  to lower `swap_amount` by the shortfall rounded up to a whole ADA.
+
+Never offer a lower `swap_amount` of zero or less. When lowering would
+bring it there and no other remedy applies, say this address cannot fund
+the order as its UTxOs stand, and stop. When the user lowers the amount,
+ask them to confirm it, get a new quote and minimum for it with the same
+tolerance, repeat them back, and prepare again. A different UTxO may now
+cover the total and be picked instead, so check the change again after
+every preparation. When the user wants none of the remedies offered, stop.
 
 The order datum is written from the arguments you passed and from values
 the deployment supplies. Unless the summary shows it decoded, it proves
