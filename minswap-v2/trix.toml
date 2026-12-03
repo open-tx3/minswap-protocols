@@ -1,10 +1,11 @@
 [protocol]
 scope = "open-tx3"
 name = "minswap-v2"
-version = "0.1.0"
+version = "0.1.1"
 description = "Minswap V2 DEX: place a swap-exact-in order (ADA to MIN) against the ADA/MIN pool"
 main = "main.tx3"
 readme = "README.md"
+skill = "SKILL.md"
 repository = "https://github.com/open-tx3/minswap-protocols"
 
 [ledger]
